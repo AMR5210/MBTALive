@@ -1,0 +1,173 @@
+openapi: 3.1.0
+info:
+  title: MBTALive transit-api
+  version: "1.0.0"
+  description: >
+    The platform's Backend-for-Frontend for live MBTA data. The mobile app
+    calls THIS contract - never MBTA's v3 API directly. transit-api holds the
+    MBTA API key server-side, caches upstream responses, and shapes them into
+    the stable models below, so the app is decoupled from MBTA's schema -
+    including the live stream, whose SSE events carry the same owned Arrival
+    shape.
+servers:
+  - url: https://transit.mbtalive.example/v1
+    description: Production (behind Envoy Gateway + cert-manager)
+  - url: http://localhost:8080/v1
+    description: Local (kubectl port-forward svc/transit-api 8080:8080)
+paths:
+  /predictions:
+    get:
+      summary: Upcoming real-time arrivals for a stop.
+      parameters: [{ $ref: "#/components/parameters/StopId" }, { $ref: "#/components/parameters/RouteId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Arrivals" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /schedules:
+    get:
+      summary: Published timetable for a stop (real_time = false).
+      parameters: [{ $ref: "#/components/parameters/StopId" }, { $ref: "#/components/parameters/RouteId" }]
+      responses:
+        "200": { $ref: "#/components/responses/Arrivals" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /predictions/stream:
+    get:
+      summary: Live prediction updates as owned SSE events.
+      description: >
+        text/event-stream of owned events, reshaped from MBTA's upstream stream:
+        `reset` (data = array of Arrival), `add`/`update` (data = one Arrival),
+        `remove` (data = {"id": "..."}).
+      parameters: [{ $ref: "#/components/parameters/StopId" }, { $ref: "#/components/parameters/RouteId" }]
+      responses:
+        "200":
+          description: "text/event-stream of reset / add / update / remove events (payloads use the Arrival schema)."
+          content:
+            text/event-stream: {}
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /alerts:
+    get:
+      summary: Active service alerts for a stop.
+      parameters: [{ $ref: "#/components/parameters/StopId" }, { $ref: "#/components/parameters/RouteId" }]
+      responses:
+        "200":
+          description: Alerts (possibly empty array).
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Alert" } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /routes:
+    get:
+      summary: Subway routes (light + heavy rail).
+      responses:
+        "200":
+          description: Routes.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Route" } }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /stops:
+    get:
+      summary: Stops for a route, or all subway stops when route_id is omitted.
+      parameters: [{ $ref: "#/components/parameters/RouteId" }]
+      responses:
+        "200":
+          description: Stops.
+          content:
+            application/json:
+              schema: { type: array, items: { $ref: "#/components/schemas/Stop" } }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+  /route-directions:
+    get:
+      summary: A route's [direction0, direction1] terminal names.
+      parameters:
+        - name: route_id
+          in: query
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Two direction destination names.
+          content:
+            application/json:
+              schema: { type: array, items: { type: string } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "502": { $ref: "#/components/responses/UpstreamUnavailable" }
+components:
+  parameters:
+    StopId:
+      name: stop_id
+      in: query
+      required: true
+      schema: { type: string }
+      description: MBTA stop or parent-station ID (e.g. "place-nuniv"). Comma-separated list accepted.
+    RouteId:
+      name: route_id
+      in: query
+      required: false
+      schema: { type: string }
+      description: Optional route filter (e.g. "Green-E"). Comma-separated list accepted.
+  schemas:
+    Arrival:
+      type: object
+      required: [id, route_id, trip_id, stop_id, direction_id, destination, real_time]
+      properties:
+        id: { type: string }
+        route_id: { type: string, example: "Green-E" }
+        trip_id: { type: string }
+        stop_id: { type: string, example: "70239" }
+        direction_id: { type: integer, example: 0 }
+        destination: { type: string, example: "Medford/Tufts" }
+        arrival_time: { type: string, format: date-time }
+        departure_time: { type: string, format: date-time }
+        status: { type: string }
+        real_time: { type: boolean, description: "true = live prediction, false = scheduled" }
+    Alert:
+      type: object
+      required: [id, header, effect, severity, route_ids, stop_ids]
+      properties:
+        id: { type: string }
+        header: { type: string }
+        description: { type: string }
+        effect: { type: string, example: "DELAY" }
+        severity: { type: integer, example: 5 }
+        route_ids: { type: array, items: { type: string } }
+        stop_ids: { type: array, items: { type: string } }
+    Route:
+      type: object
+      required: [id, long_name, type]
+      properties:
+        id: { type: string, example: "Green-E" }
+        long_name: { type: string, example: "Green Line E" }
+        short_name: { type: string }
+        type: { type: integer, description: "0 = light rail, 1 = heavy rail" }
+    Stop:
+      type: object
+      required: [id, name]
+      properties:
+        id: { type: string, example: "place-nuniv" }
+        name: { type: string, example: "Northeastern University" }
+        latitude: { type: number }
+        longitude: { type: number }
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+  responses:
+    Arrivals:
+      description: Arrivals (possibly empty array).
+      content:
+        application/json:
+          schema: { type: array, items: { $ref: "#/components/schemas/Arrival" } }
+    BadRequest:
+      description: Missing or invalid parameter.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    UpstreamUnavailable:
+      description: MBTA upstream failed.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }

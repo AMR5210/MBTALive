@@ -1,0 +1,94 @@
+name: account-service CI
+
+on:
+  # Manual dispatch only (run from the Actions tab).
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: mbtalive-platform/services/account-service
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mbtalive-platform/services/account-service/go.mod
+      - name: Check gofmt
+        run: |
+          out="$(gofmt -l .)"
+          if [ -n "$out" ]; then
+            echo "Not gofmt'd:"; echo "$out"; exit 1
+          fi
+      - run: go vet ./...
+      - run: go build ./...
+      - run: go test ./... -v
+
+  build-and-push:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+      id-token: write # keyless cosign signing via GitHub's OIDC identity - no key management
+    steps:
+      - uses: actions/checkout@v4
+      - name: Lowercase image owner
+        run: echo "OWNER_LC=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: mbtalive-platform/services/account-service
+          push: true
+          tags: |
+            ghcr.io/${{ env.OWNER_LC }}/mbtalive-account-service:latest
+            ghcr.io/${{ env.OWNER_LC }}/mbtalive-account-service:${{ github.sha }}
+
+      - uses: sigstore/cosign-installer@v4.1.2
+
+      # Keyless signing (Sigstore's default): identity is this workflow's
+      # own GitHub Actions OIDC token, not a managed key. Verify later with:
+      #   cosign verify --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+      #     ghcr.io/${{ env.OWNER_LC }}/mbtalive-account-service@<digest>
+      - name: Sign the pushed image
+        run: cosign sign --yes "ghcr.io/${{ env.OWNER_LC }}/mbtalive-account-service@${{ steps.build.outputs.digest }}"
+
+      # Pins k8s/deployment.yaml to the exact signed digest just pushed - a
+      # mutable :latest (or a stale digest from an earlier run) is never
+      # what's actually deployed after this. [skip ci] on the commit below
+      # is load-bearing: this file's own path filter would otherwise
+      # re-trigger this same workflow on the commit this step creates.
+      - name: Pin deployment manifest to the signed digest
+        run: |
+          sed -i -E "s#^(\s*image: ).*#\1ghcr.io/${{ env.OWNER_LC }}/mbtalive-account-service@${{ steps.build.outputs.digest }}#" \
+            k8s/deployment.yaml
+
+      - name: Commit the pinned digest
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add k8s/deployment.yaml
+          if git diff --cached --quiet; then
+            echo "Digest unchanged, nothing to commit."
+            exit 0
+          fi
+          git commit -m "account-service: pin deployment image to signed digest [skip ci]"
+          # Multiple service workflows can push pin commits to main at
+          # once; retry rebase+push so a lost race doesn't fail the job.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git rebase origin/main || { git rebase --abort || true; sleep 3; continue; }
+            git push origin HEAD:main && { echo "pushed (attempt $attempt)"; exit 0; }
+            echo "push rejected; retry $attempt"; sleep $((RANDOM % 5 + 2))
+          done
+          echo "failed to push pinned digest after 5 attempts"; exit 1

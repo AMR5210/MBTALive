@@ -1,0 +1,118 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: llm-gateway-config
+  namespace: mbtalive
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  KAFKA_TOPIC_ALERTS: "mbta-raw-alerts"
+  KAFKA_TOPIC_DELAY_EVENTS: "mbta-delay-events"
+  KAFKA_TOPIC_NOTIFICATIONS: "mbta-notifications"
+  # "bedrock" is the default provider: real Claude-via-Bedrock text
+  # generation. Needs the IRSA role noted below to work; see "Known gap:
+  # Bedrock IAM" in README.md. Haiku, not Sonnet, is the default model to
+  # keep per-token cost down for a short-summary task like this one - verify
+  # the exact model ID against your Bedrock console at deploy time, since
+  # availability/IDs shift and are account/region-specific. "gemini" (see
+  # GEMINI_API_KEY below) and "template" are tested alternatives - see
+  # README.md's provider table.
+  LLM_PROVIDER: "bedrock"
+  GEMINI_MODEL: "gemini-2.0-flash"
+  AWS_REGION: "us-east-1"
+  BEDROCK_MODEL_ID: "us.amazon.nova-lite-v1:0"
+  PATTERN_WINDOW_SECONDS: "900"
+  PATTERN_MIN_EVENTS: "3"
+  PATTERN_COOLDOWN_SECONDS: "600"
+  HTTP_PORT: "8080"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+---
+# No ServiceAccount defined here: it's Terraform-managed
+# (terraform/modules/platform/llm-gateway.tf), not part of this ArgoCD-synced
+# manifest set. Its cloud-identity annotation (eks.amazonaws.com/role-arn for
+# IRSA on AWS) is an AWS-account-specific value that only exists after the
+# IAM role creating it is applied - it can't be a static, substrate-agnostic
+# YAML value the way everything else in this file is. Terraform creates the
+# ServiceAccount named "llm-gateway" below before ArgoCD ever deploys this
+# Rollout against it.
+#
+# Rollout (Argo Rollouts), not a plain Deployment - gives this service a
+# deployment gate: a canary pod surges alongside the stable one, then an
+# indefinite pause requiring `kubectl argo rollouts promote llm-gateway`
+# (or `abort`) before the rest actually rolls out. See "Deployment gates" in
+# docs/deployment.md for why, and terraform/modules/platform's
+# argo-rollouts.tf for the controller. Otherwise a drop-in replacement for
+# Deployment - same spec shape, same labels, same Service/PDB/NetworkPolicy
+# selectors below still match.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: llm-gateway
+  namespace: mbtalive
+  labels:
+    app: llm-gateway
+spec:
+  # Single replica: each of the two consumer groups this process runs
+  # (llm-gateway-alerts, llm-gateway-delays) only has as many partitions as
+  # there are routes, and pattern detection state lives in-process. Scaling
+  # out would need the PatternTracker state moved to something shared
+  # (Redis, or a Kafka-backed state store) - not worth it at this volume.
+  replicas: 1
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # indefinite - resume with `kubectl argo rollouts promote llm-gateway`
+  selector:
+    matchLabels:
+      app: llm-gateway
+  template:
+    metadata:
+      labels:
+        app: llm-gateway
+    spec:
+      serviceAccountName: llm-gateway
+      containers:
+        - name: llm-gateway
+          image: ghcr.io/amr5210/mbtalive-llm-gateway@sha256:8a4c9b70b5b979d9068e1d655286ffc798142b94fbc3b2e45eff492f51525738
+          envFrom:
+            - configMapRef:
+                name: llm-gateway-config
+          env:
+            # Not Terraform-generated (unlike the Postgres/MinIO credentials
+            # elsewhere in this platform) - a free-tier API key from
+            # aistudio.google.com is a manually obtained external credential,
+            # not something infra-as-code can create for you. Create it once:
+            #   kubectl create secret generic llm-gateway-gemini-credentials \
+            #     --from-literal=api-key=<your-key> -n mbtalive
+            # optional: true so a missing Secret surfaces as this service's
+            # own clear "GEMINI_API_KEY required" error in the pod logs
+            # (app/providers/__init__.py), not an opaque
+            # CreateContainerConfigError from the kubelet.
+            - name: GEMINI_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: llm-gateway-gemini-credentials
+                  key: api-key
+                  optional: true
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

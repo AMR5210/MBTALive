@@ -1,0 +1,143 @@
+# Plain Kubernetes manifest, not Terraform-managed: Terraform
+# owns infrastructure (cluster, Kafka, datastores, observability - see
+# terraform/modules/platform); application workloads are synced by ArgoCD
+# (GitOps) so deploying a new service version never requires a terraform apply.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ingestion-config
+  namespace: mbtalive
+data:
+  MBTA_BASE_URL: "https://api-v3.mbta.com"
+  MBTA_ROUTE_TYPES: "0,1"
+  KAFKA_BOOTSTRAP_SERVERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  KAFKA_TOPIC_PREDICTIONS: "mbta-raw-predictions"
+  KAFKA_TOPIC_VEHICLES: "mbta-raw-vehicles"
+  KAFKA_TOPIC_ALERTS: "mbta-raw-alerts"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  HTTP_ADDR: ":8080"
+---
+# Leader election (active/standby HA). The pods need to read/write one
+# coordination.k8s.io Lease ("ingestion-leader") in this namespace so exactly
+# one replica is the active SSE producer at a time.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ingestion
+  namespace: mbtalive
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: ingestion-leader-election
+  namespace: mbtalive
+rules:
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "create", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: ingestion-leader-election
+  namespace: mbtalive
+subjects:
+  - kind: ServiceAccount
+    name: ingestion
+    namespace: mbtalive
+roleRef:
+  kind: Role
+  name: ingestion-leader-election
+  apiGroup: rbac.authorization.k8s.io
+---
+# Rollout (Argo Rollouts), not a plain Deployment - gives this service a
+# deployment gate: a canary pod surges alongside the stable one, then an
+# indefinite pause requiring `kubectl argo rollouts promote ingestion` (or
+# `abort`) before the rest actually rolls out. See "Deployment gates" in
+# docs/deployment.md for why, and terraform/modules/platform's
+# argo-rollouts.tf for the controller. Otherwise a drop-in replacement for
+# Deployment - same spec shape, same labels, same Service/PDB/NetworkPolicy
+# selectors below still match.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: ingestion
+  namespace: mbtalive
+  labels:
+    app: ingestion
+spec:
+  # Active/standby HA. A single MBTA SSE stream can't be consumed by more than
+  # one producer without duplicating events onto Kafka, so we run 2 replicas
+  # and let exactly one hold the `ingestion-leader` Lease and run all three
+  # streams (predictions, vehicles, alerts); the other stands by and takes over
+  # on failure (see runWithLeaderElection in main.go). Kafka - not this Rollout
+  # - is still where downstream horizontal scale-out happens.
+  replicas: 2
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # indefinite - resume with `kubectl argo rollouts promote ingestion`
+  selector:
+    matchLabels:
+      app: ingestion
+  template:
+    metadata:
+      labels:
+        app: ingestion
+    spec:
+      serviceAccountName: ingestion
+      containers:
+        - name: ingestion
+          image: ghcr.io/amr5210/mbtalive-ingestion@sha256:9739ff3e74c67cdf0b24a8479eec86a610822811a6de52b3a79036719bbf8197
+          envFrom:
+            - configMapRef:
+                name: ingestion-config
+            - secretRef:
+                name: mbta-api-key
+                optional: true
+          env:
+            # Leader-election identity + Lease namespace (downward API).
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion
+  namespace: mbtalive
+spec:
+  selector:
+    app: ingestion
+  ports:
+    - port: 8080
+      targetPort: http
+      name: http

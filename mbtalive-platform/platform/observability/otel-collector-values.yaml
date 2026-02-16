@@ -1,0 +1,51 @@
+# Helm values for open-telemetry/opentelemetry-collector chart, deployed as a
+# cluster-wide DaemonSet/Deployment "collector" tier. All four services
+# (ingestion, delay-detector, sink-writer, llm-gateway) export OTLP to this
+# collector rather than any single vendor endpoint - swapping backends later
+# means changing this config, not re-instrumenting application code.
+mode: deployment
+
+config:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+  processors:
+    batch: {}
+    memory_limiter:
+      check_interval: 5s
+      limit_mib: 512
+
+  exporters:
+    prometheus:
+      endpoint: 0.0.0.0:8889
+    otlp/tempo:
+      endpoint: tempo.observability.svc.cluster.local:4317
+      tls:
+        insecure: true
+    logging:
+      loglevel: info
+
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp/tempo]
+      metrics:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [prometheus]
+      logs:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [logging]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi

@@ -1,0 +1,105 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: transit-api-config
+  namespace: mbtalive
+data:
+  HTTP_ADDR: ":8080"
+  MBTA_BASE_URL: "https://api-v3.mbta.com"
+  PREDICTIONS_TTL: "15s"
+  ALERTS_TTL: "60s"
+  # Per-request MBTA timeout - bounds read-API tail latency (p99). On a timeout
+  # the handler serves the last cached value instead of failing.
+  MBTA_TIMEOUT: "4s"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  # App Attest (opt-in): gate /v1 on a device attestation. Off by default;
+  # set APP_ATTEST_APP_ID to "<TeamID>.<bundleID>" and flip to "true" to enable.
+  APP_ATTEST_ENABLED: "false"
+  APP_ATTEST_APP_ID: ""
+  APP_ATTEST_PRODUCTION: "false"
+  # Hot cache (on by default): serve /v1/predictions from the platform's own
+  # ingestion Kafka stream, falling back to the MBTA proxy on a miss (cold
+  # start, or a stop the stream doesn't cover). Set to "false" to always proxy.
+  HOT_CACHE_ENABLED: "true"
+  KAFKA_BROKERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  KAFKA_TOPIC_PREDICTIONS: "mbta-raw-predictions"
+---
+# Rollout (Argo Rollouts) with the same canary-then-pause gate as the other
+# services - a canary pod surges, then an indefinite pause requiring
+# `kubectl argo rollouts promote transit-api` before the rest rolls out.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: transit-api
+  namespace: mbtalive
+  labels:
+    app: transit-api
+spec:
+  # Stateless HTTP edge over MBTA + an in-memory cache - safe at any replica
+  # count. Static replicas (no KEDA): no Kafka consumer group to scale on, and
+  # app traffic doesn't justify autoscaling machinery at this volume.
+  replicas: 1
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # resume with `kubectl argo rollouts promote transit-api`
+  selector:
+    matchLabels:
+      app: transit-api
+  template:
+    metadata:
+      labels:
+        app: transit-api
+    spec:
+      containers:
+        - name: transit-api
+          image: ghcr.io/OWNER/mbtalive-transit-api:latest
+          envFrom:
+            - configMapRef:
+                name: transit-api-config
+          env:
+            # MBTA v3 API key - server-side only, never shipped in the app.
+            # Delivered via Vault/ESO into the mbta-api-credentials Secret,
+            # same mechanism as the DB app credentials (see
+            # terraform/modules/platform/datastores.tf).
+            - name: MBTA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mbta-api-credentials
+                  key: api-key
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: transit-api
+  namespace: mbtalive
+spec:
+  selector:
+    app: transit-api
+  ports:
+    - port: 8080
+      targetPort: http
+      name: http

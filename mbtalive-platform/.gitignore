@@ -1,0 +1,18 @@
+.terraform/
+.terraform.lock.hcl
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+crash.log
+crash.*.log
+
+# Vault bootstrap output
+# docs/vault-bootstrap.sh
+docs/.vault-init-output.json
+
+# Python (services/llm-gateway)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

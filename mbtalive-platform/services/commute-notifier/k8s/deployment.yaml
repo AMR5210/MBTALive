@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: commute-notifier-config
+  namespace: mbtalive
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  KAFKA_TOPIC_ALERTS: "mbta-raw-alerts"
+  KAFKA_TOPIC_COMMUTES: "mbta-commutes"
+  KAFKA_TOPIC_NOTIFICATIONS: "mbta-notifications"
+  # "bedrock" is the production provider - real Claude-via-Bedrock, needs
+  # the IRSA role from terraform/modules/platform/commute-notifier.tf. Haiku
+  # (not Sonnet) to keep per-token cost down for these short summaries; verify
+  # the exact model id against your Bedrock console at deploy time. "template"
+  # is a zero-credential fallback (app/providers/__init__.py).
+  LLM_PROVIDER: "bedrock"
+  AWS_REGION: "us-east-1"
+  BEDROCK_MODEL_ID: "us.amazon.nova-lite-v1:0"
+  COMMUTE_TIMEZONE: "America/New_York"
+  DEDUP_COOLDOWN_SECONDS: "3600"
+  HTTP_PORT: "8080"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+---
+# ServiceAccount is Terraform-managed (terraform/modules/platform/commute-notifier.tf),
+# not part of this ArgoCD-synced manifest set - its IRSA annotation
+# (eks.amazonaws.com/role-arn) is an AWS-account-specific value that only
+# exists after the Bedrock IAM role is applied. Terraform creates the
+# ServiceAccount named "commute-notifier" before ArgoCD deploys this Rollout.
+#
+# Rollout (Argo Rollouts), not a plain Deployment - same deployment gate as
+# the other services: a canary surges, then an indefinite pause requiring
+# `kubectl argo rollouts promote commute-notifier` before the rest rolls out.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: commute-notifier
+  namespace: mbtalive
+  labels:
+    app: commute-notifier
+spec:
+  # Single replica: the commute cache and dedup state live in-process, and the
+  # alert consumer group has only as many partitions as there are routes.
+  # Scaling out would require moving that state to something shared (Redis) -
+  # not worth it at this volume.
+  replicas: 1
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # indefinite - resume with `kubectl argo rollouts promote commute-notifier`
+  selector:
+    matchLabels:
+      app: commute-notifier
+  template:
+    metadata:
+      labels:
+        app: commute-notifier
+    spec:
+      serviceAccountName: commute-notifier
+      containers:
+        - name: commute-notifier
+          image: ghcr.io/OWNER/mbtalive-commute-notifier:latest
+          envFrom:
+            - configMapRef:
+                name: commute-notifier-config
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi

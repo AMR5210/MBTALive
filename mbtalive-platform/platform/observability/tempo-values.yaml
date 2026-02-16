@@ -1,0 +1,23 @@
+# Helm values for grafana/tempo-distributed (or single-binary `tempo` chart for
+# a smaller cluster). Self-hosted, cloud-agnostic distributed tracing that runs
+# the same on any cluster.
+tempo:
+  retention: 24h # traces only need short retention in these ephemeral environments
+
+storage:
+  trace:
+    backend: local # local PVC is fine for these ephemeral environments; swap for MinIO/S3-compatible backend for a longer-lived deployment
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi
+
+# Receives OTLP directly from the OpenTelemetry Collector (see otel-collector-values.yaml)
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318

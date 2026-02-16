@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS commutes;
+DROP TABLE IF EXISTS refresh_tokens;
+DROP TABLE IF EXISTS users;

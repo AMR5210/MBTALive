@@ -1,0 +1,25 @@
+# ArgoCD Application CR - the GitOps deployment target for the ingestion
+# service. Terraform (terraform/modules/platform) owns infrastructure
+# (cluster, Kafka, datastores, observability); ArgoCD owns application
+# workloads.
+#   kubectl apply -f mbtalive-platform/argocd/apps/
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: mbtalive-ingestion
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/AMR5210/Xcode.git
+    targetRevision: main
+    path: mbtalive-platform/services/ingestion/k8s
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: mbtalive
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false # the platform Terraform module already creates the mbtalive namespace

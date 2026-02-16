@@ -1,0 +1,24 @@
+{
+  "event_type": "update",
+  "route_id": "Green-E",
+  "ingested_at": "2024-01-03T13:00:00Z",
+  "resource": {
+    "id": "alert-synthetic-1",
+    "type": "alert",
+    "attributes": {
+      "header": "Heavy snow is slowing Green Line E service between Symphony and Heath Street.",
+      "description": "Riders should expect residual delays until conditions improve.",
+      "effect": "DELAY",
+      "cause": "SNOW",
+      "severity": 5,
+      "informed_entity": [
+        {
+          "route": "Green-E",
+          "route_type": 0,
+          "direction_id": 0,
+          "activities": ["BOARD", "RIDE"]
+        }
+      ]
+    }
+  }
+}

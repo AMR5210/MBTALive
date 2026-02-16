@@ -1,0 +1,41 @@
+name: terraform CI
+
+# Unlike this repo's dev sandbox (network policy blocks registry.terraform.io),
+# GitHub-hosted runners have normal internet access, so `terraform validate`
+# here actually resolves the terraform-aws-modules/vpc and eks registry
+# modules - a real check this workflow can do that local development
+# sometimes can't.
+
+on:
+  # Manual dispatch only (run from the Actions tab).
+  workflow_dispatch:
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive mbtalive-platform/terraform
+
+  validate:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        dir:
+          - mbtalive-platform/terraform/modules/aws-eks
+          - mbtalive-platform/terraform/modules/gke
+          - mbtalive-platform/terraform/modules/platform
+          - mbtalive-platform/terraform/environments/aws
+          - mbtalive-platform/terraform/environments/gke
+          - mbtalive-platform/terraform/environments/kind
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - name: terraform init (no backend, no real credentials needed)
+        working-directory: ${{ matrix.dir }}
+        run: terraform init -backend=false -input=false
+      - name: terraform validate
+        working-directory: ${{ matrix.dir }}
+        run: terraform validate

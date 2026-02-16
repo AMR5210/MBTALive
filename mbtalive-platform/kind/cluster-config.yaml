@@ -1,0 +1,22 @@
+# Local dev/test substrate - not one of the two portability-proof substrates,
+# just where the platform layer gets iterated on before touching a billed
+# cloud account. 3 worker nodes so Strimzi's 3-broker KafkaNodePool and
+# CloudNativePG have somewhere real to schedule onto (control-plane is tainted
+# by default, matching real EKS/GKE behavior).
+#
+# Known gap versus the real cloud substrates: kind's default CNI (kindnet)
+# doesn't enforce NetworkPolicy, so terraform/modules/platform/
+# network-policies.tf's policies apply here without error but don't block
+# anything. EKS and GKE do enforce them (see modules/aws-eks and modules/gke).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: mbtalive-dev
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - containerPort: 30080 # Grafana NodePort, for local browsing without a LoadBalancer
+        hostPort: 3000
+        protocol: TCP
+  - role: worker
+  - role: worker
+  - role: worker

@@ -1,0 +1,4 @@
+boto3==1.43.55
+confluent-kafka==2.15.0
+opentelemetry-sdk==1.44.0
+opentelemetry-exporter-otlp-proto-grpc==1.44.0

@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<!-- transit-api is the platform's Backend-for-Frontend for live MBTA data.
+	     The app talks only to this (never api-v3.mbta.com directly); the MBTA
+	     key lives server-side in transit-api. Cluster-internal only, like the
+	     other services - this default assumes
+	     `kubectl -n mbtalive port-forward svc/transit-api 8082:8080` on the
+	     same machine as the Simulator (8082 continues the local port sequence:
+	     insights-api 8080, account-service 8081). -->
+	<key>TransitAPIBaseURL</key>
+	<string>http://localhost:8082</string>
+	<!-- App Attest: prove requests come from the real app to transit-api's
+	     edge. Off by default (and always inert in the Simulator, which can't
+	     attest). Flip to <true/> only with transit-api's APP_ATTEST_ENABLED
+	     set and running on a physical device. -->
+	<key>AppAttestEnabled</key>
+	<false/>
+	<!-- insights-api is cluster-internal only (no cloud LoadBalancer - see
+	     mbtalive-platform/docs/deployment.md). This default assumes
+	     `kubectl -n mbtalive port-forward svc/insights-api 8080:8080` running
+	     on the same machine as the Simulator; it will not reach a real
+	     cluster from a physical device without further networking setup. -->
+	<key>InsightsAPIBaseURL</key>
+	<string>http://localhost:8080</string>
+	<!-- account-service is cluster-internal only, same as insights-api - see
+	     mbtalive-platform/services/account-service/README.md. Defaults to a
+	     different local port than InsightsAPIBaseURL above so both can be
+	     port-forwarded simultaneously on one machine:
+	     `kubectl -n mbtalive port-forward svc/account-service 8081:8080`. -->
+	<key>AccountServiceBaseURL</key>
+	<string>http://localhost:8081</string>
+	<!-- Google's iOS OAuth client ID (from Google Cloud Console - see
+	     account-service/README.md's "What you still have to configure
+	     yourself"), used to build the PKCE authorization request in
+	     AuthViewModel.swift. Leaving this empty disables the Google sign-in
+	     button rather than presenting one that would fail. -->
+	<key>GoogleIOSClientID</key>
+	<string></string>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.akshay.mbtalive.commuteRefresh</string>
+		<string>com.akshay.mbtalive.liveActivityStart</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.akshay.mbtalive</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>mbtalive</string>
+			</array>
+		</dict>
+		<!-- Google's PKCE redirect target: ASWebAuthenticationSession needs
+		     a URL scheme this app owns to receive the authorization code
+		     back. Google's convention is the client ID reversed
+		     (com.googleusercontent.apps.<CLIENT_ID>) - replace the
+		     placeholder scheme below with your actual reversed client ID
+		     once registered. Left as a placeholder rather than removed so
+		     Google sign-in fails loudly (redirect never arrives) instead of
+		     silently if someone enables it without finishing setup. -->
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.akshay.mbtalive.google</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>com.googleusercontent.apps.REPLACE_WITH_REVERSED_CLIENT_ID</string>
+			</array>
+		</dict>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>fetch</string>
+		<string>processing</string>
+	</array>
+</dict>
+</plist>

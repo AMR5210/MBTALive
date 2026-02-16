@@ -1,0 +1,112 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: sink-writer-config
+  namespace: mbtalive
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  KAFKA_CONSUMER_GROUP: "sink-writer"
+  KAFKA_TOPIC_PREDICTIONS: "mbta-raw-predictions"
+  KAFKA_TOPIC_VEHICLES: "mbta-raw-vehicles"
+  KAFKA_TOPIC_ALERTS: "mbta-raw-alerts"
+  KAFKA_TOPIC_DELAY_EVENTS: "mbta-delay-events"
+  PGHOST: "mbtalive-db-rw.mbtalive.svc.cluster.local"
+  PGPORT: "5432"
+  PGDATABASE: "mbtalive"
+  MINIO_ENDPOINT: "minio.mbtalive.svc.cluster.local:80"
+  MINIO_BUCKET: "mbtalive-datalake"
+  MINIO_USE_SSL: "false"
+  ARCHIVE_BATCH_MAX_RECORDS: "500"
+  ARCHIVE_BATCH_MAX_AGE_SECONDS: "60"
+  HTTP_ADDR: ":8080"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+---
+# Rollout (Argo Rollouts), not a plain Deployment - gives this service a
+# deployment gate: a canary pod surges alongside the stable one(s), then an
+# indefinite pause requiring `kubectl argo rollouts promote sink-writer`
+# (or `abort`) before the rest actually rolls out. See "Deployment gates" in
+# docs/deployment.md for why, and terraform/modules/platform's
+# argo-rollouts.tf for the controller. Otherwise a drop-in replacement for
+# Deployment - same spec shape, same labels, same Service/PDB/NetworkPolicy
+# selectors below still match.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: sink-writer
+  namespace: mbtalive
+  labels:
+    app: sink-writer
+spec:
+  # Safe to run >1 replica for the same reason as delay-detector: Kafka
+  # consumer group rebalancing across partitions, plus every write this
+  # service makes (observed_arrivals, and Postgres inserts generally) is
+  # either idempotent (ON CONFLICT DO NOTHING) or append-only. Replica count
+  # itself is KEDA-managed - see terraform/modules/platform/keda.tf; this
+  # value is only what runs before KEDA's HorizontalPodAutoscaler takes over.
+  replicas: 1
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # indefinite - resume with `kubectl argo rollouts promote sink-writer`
+  selector:
+    matchLabels:
+      app: sink-writer
+  template:
+    metadata:
+      labels:
+        app: sink-writer
+    spec:
+      containers:
+        - name: sink-writer
+          image: ghcr.io/amr5210/mbtalive-sink-writer@sha256:f2efef5aae19086b183b19faaa831c9a4d3720ea2e4d7f2c87e023d65526c450
+          envFrom:
+            - configMapRef:
+                name: sink-writer-config
+          env:
+            # mbtalive-db-app-credentials, not mbtalive-db-credentials (CNPG's
+            # own bootstrap secret) - delivered via Vault/ESO, see
+            # terraform/modules/platform/datastores.tf's comment on why apps
+            # don't share the bootstrap credential.
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: mbtalive-db-app-credentials
+                  key: username
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mbtalive-db-app-credentials
+                  key: password
+            - name: MINIO_ACCESS_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mbtalive-datalake-app-credentials
+                  key: access_key
+            - name: MINIO_SECRET_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mbtalive-datalake-app-credentials
+                  key: secret_key
+          ports:
+            - containerPort: 8080
+              name: http
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi

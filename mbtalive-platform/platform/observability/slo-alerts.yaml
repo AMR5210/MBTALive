@@ -1,0 +1,42 @@
+# PrometheusRule consumed by kube-prometheus-stack's Prometheus Operator.
+# Headline SLO: end-to-end latency from an MBTA source event to a delivered
+# rider notification. Supporting alerts cover transit-api read latency and
+# consumer-group lag.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: mbtalive-slo
+  namespace: observability
+  labels:
+    release: kube-prometheus-stack
+spec:
+  groups:
+    - name: mbtalive.slo
+      rules:
+        - alert: EndToEndLatencySLOBreach
+          expr: |
+            histogram_quantile(0.99, sum(rate(mbtalive_e2e_latency_seconds_bucket[5m])) by (le)) > 90
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p99 end-to-end delay-notification latency exceeds 90s SLO"
+            description: "MBTA event -> ingestion -> Kafka -> delay-detector -> llm-gateway -> notification is taking longer than the 90s SLO at p99."
+        - alert: TransitAPIReadLatencySLOBreach
+          expr: |
+            histogram_quantile(0.99, sum(rate(transit_api_request_duration_seconds_bucket[5m])) by (le)) > 1
+          for: 5m
+          labels:
+            severity: warning
+          annotations:
+            summary: "p99 transit-api read latency exceeds the 1s SLO"
+            description: "The app's /v1 read path (hot cache -> proxy cache -> MBTA, capped by MBTA_TIMEOUT) is over its 1s p99 SLO. Most reads should be cache-served; a sustained breach means the MBTA proxy path is dominating or the hot cache is cold."
+        - alert: KafkaConsumerGroupLagGrowing
+          expr: |
+            deriv(kafka_consumergroup_lag[10m]) > 0
+          for: 10m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Kafka consumer group {{ $labels.consumergroup }} lag is growing, not draining"
+            description: "Lag on topic {{ $labels.topic }} for group {{ $labels.consumergroup }} has been increasing for 10m - a consumer is falling behind."

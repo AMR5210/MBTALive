@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: apns-pusher-config
+  namespace: mbtalive
+data:
+  KAFKA_BOOTSTRAP_SERVERS: "mbtalive-kafka-bootstrap.mbtalive.svc.cluster.local:9092"
+  # Notification delivery (per-user alerts).
+  KAFKA_TOPIC_NOTIFICATIONS: "mbta-notifications"
+  KAFKA_TOPIC_DEVICE_TOKENS: "mbta-device-tokens"
+  NOTIFICATIONS_CONSUMER_GROUP: "apns-pusher-notifications"
+  # Live Activity updates (ContentState from predictions).
+  KAFKA_TOPIC_PREDICTIONS: "mbta-raw-predictions"
+  PREDICTIONS_CONSUMER_GROUP: "apns-pusher-liveactivity"
+  PUSH_INTERVAL_SECONDS: "30"
+  HTTP_ADDR: ":8080"
+  OTEL_EXPORTER_OTLP_ENDPOINT: "otel-collector.observability.svc.cluster.local:4317"
+  # APNs identifiers (non-secret, same category as account-service's
+  # APPLE_AUDIENCE). Fill KEY_ID/TEAM_ID for your Apple Developer account.
+  APNS_KEY_ID: "REPLACE_WITH_APNS_KEY_ID"
+  APNS_TEAM_ID: "REPLACE_WITH_APPLE_TEAM_ID"
+  APNS_BUNDLE_ID: "personal.MBTALive"
+  APNS_HOST: "api.sandbox.push.apple.com"
+  # The .p8 auth key is the only secret; it's mounted below via Vault/ESO. If
+  # that secret is absent the service still runs, in DRY-RUN mode (builds the
+  # exact APNs request and logs it instead of sending) - so it's fully runnable
+  # without the paid Apple Developer Program.
+  APNS_KEY_PATH: "/etc/apns/auth_key.p8"
+---
+# Rollout (Argo Rollouts) with the same canary + manual-gate strategy as the
+# other services.
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: apns-pusher
+  namespace: mbtalive
+  labels:
+    app: apns-pusher
+spec:
+  # Single replica: both halves keep state in memory - the
+  # device-token map (hydrated from the compacted mbta-device-tokens topic) and
+  # the Live Activity push-token registry. A second pod would consume a disjoint
+  # slice of Kafka partitions while HTTP registrations land on whichever pod the
+  # Service picked, so a pod could hold a token it never sees predictions for.
+  # Sharding/externalizing that isn't worth it at this scale (so no KEDA either,
+  # unlike the stateless delay-detector/sink-writer consumers).
+  replicas: 1
+  strategy:
+    canary:
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        - setWeight: 25
+        - pause: {} # indefinite - resume with `kubectl argo rollouts promote apns-pusher`
+  selector:
+    matchLabels:
+      app: apns-pusher
+  template:
+    metadata:
+      labels:
+        app: apns-pusher
+    spec:
+      containers:
+        - name: apns-pusher
+          image: ghcr.io/OWNER/mbtalive-apns-pusher:latest
+          envFrom:
+            - configMapRef:
+                name: apns-pusher-config
+          ports:
+            - containerPort: 8080
+              name: http
+          volumeMounts:
+            # APNs .p8 auth key, delivered via Vault/ESO (see
+            # terraform/modules/platform/apns-pusher.tf). If the secret is
+            # absent the service still runs in dry-run mode.
+            - name: apns-key
+              mountPath: /etc/apns
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 128Mi
+      volumes:
+        - name: apns-key
+          secret:
+            secretName: mbtalive-apns-key
+            optional: true
+            items:
+              - key: auth_key_p8
+                path: auth_key.p8
+---
+# ClusterIP (default) - no cloud LoadBalancer, consistent with the rest of the
+# platform. The app registers Live Activity push tokens over HTTP; reach it
+# via `kubectl -n mbtalive port-forward svc/apns-pusher 8090:8080`.
+apiVersion: v1
+kind: Service
+metadata:
+  name: apns-pusher
+  namespace: mbtalive
+spec:
+  selector:
+    app: apns-pusher
+  ports:
+    - port: 8080
+      targetPort: http
+      name: http

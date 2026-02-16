@@ -1,0 +1,7 @@
+-- The canonical schema lives with the service that owns it and applies it:
+-- services/sink-writer/internal/store/migrations/*.sql (applied at startup
+-- via golang-migrate, version-tracked in a schema_migrations table it
+-- manages - not baked into the CloudNativePG bootstrap in
+-- postgres-cluster.yaml.tpl). This file is kept only as a pointer so
+-- `platform/datastores/` still documents what's here at a glance without
+-- duplicating SQL that has to be kept in sync by hand.

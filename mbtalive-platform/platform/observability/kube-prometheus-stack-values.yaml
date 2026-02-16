@@ -1,0 +1,55 @@
+# Helm values for prometheus-community/kube-prometheus-stack.
+# Self-hosted rather than Amazon Managed Prometheus/Grafana - the stack has to
+# run identically on GKE too, so no AWS-managed service belongs here.
+prometheus:
+  prometheusSpec:
+    retention: 2d # ephemeral environments - no need for long retention
+    serviceMonitorSelectorNilUsesHelmValues: false
+    podMonitorSelectorNilUsesHelmValues: false
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+
+grafana:
+  adminPassword: "" # supplied via --set at apply time, never committed
+  defaultDashboardsEnabled: true
+  additionalDataSources:
+    - name: Tempo
+      type: tempo
+      url: http://tempo.observability.svc.cluster.local:3100
+      access: proxy
+      isDefault: false
+  dashboardProviders:
+    dashboardproviders.yaml:
+      apiVersion: 1
+      providers:
+        - name: mbtalive
+          orgId: 1
+          folder: MBTALive Platform
+          type: file
+          disableDeletion: false
+          editable: true
+          options:
+            path: /var/lib/grafana/dashboards/mbtalive
+  dashboards:
+    mbtalive:
+      kafka-consumer-lag:
+        # Uses Strimzi's kafka-exporter metrics (kafka_consumergroup_lag),
+        # scraped via the PodMonitor in platform/kafka/kafka-cluster.yaml.tpl.
+        # This is the panel that answers "is ingestion keeping up?"
+        url: https://raw.githubusercontent.com/strimzi/strimzi-kafka-operator/main/examples/metrics/grafana-dashboards/strimzi-kafka-exporter.json
+      end-to-end-latency:
+        # Custom dashboard built from the OTel traces/metrics emitted by the
+        # ingestion -> delay-detector -> llm-gateway -> notification hop chain.
+        file: dashboards/end-to-end-latency.json
+
+# Alertmanager's own config lives in alertmanager-config.yaml.tpl, merged in
+# as an additional Helm values layer by terraform/modules/platform/
+# observability.tf - it needs var.alertmanager_slack_webhook_url, which a
+# static (non-templated) file like this one can't reference.
+
+# SLO this stack exists to make visible: p99 end-to-end delay-notification
+# latency (MBTA source event -> Bedrock-generated notification delivered)
+# should stay under 90s. See dashboards/end-to-end-latency.json for the panel
+# and the accompanying PrometheusRule for the alert.
