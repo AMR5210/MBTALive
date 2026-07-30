@@ -35,7 +35,11 @@ It does just what I hoped: it helps me catch my tram and plan my commute with ti
 
 ## Demo
 
-<!-- Drag and drop the demo video (MBTALive_demo_AWS.mp4) here in GitHub's web editor to embed the player. -->
+
+
+https://github.com/user-attachments/assets/38673945-1b2a-4e52-8bb4-25d283beaccc
+
+
 
 ## Architecture
 
@@ -234,22 +238,6 @@ cd mbtalive-platform/services/llm-gateway && python -m pytest
 # Load test (against a running transit-api on :8082)
 BASE_URL=http://localhost:8082 k6 run mbtalive-platform/docs/loadtest/predictions.js
 ```
-
-## Roadmap
-
-- [x] SwiftUI iOS app: live arrivals, commute reminders, Insights, widgets, and Live Activities.
-- [x] Backend-for-Frontend with an owned `/v1` contract (REST + reshaped SSE); MBTA key server-side.
-- [x] Event pipeline: MBTA → Kafka → delay detection → time-series storage + data lake.
-- [x] Kafka-fed hot cache serving the app's reads from the platform's own stream.
-- [x] Active/standby HA for the single-stream ingestion service via Kubernetes leader election.
-- [x] AI service summaries and commute-impact notifications via Amazon Bedrock.
-- [x] Multi-cloud IaC (EKS / GKE / kind) with ArgoCD GitOps and Argo Rollouts canary gates.
-- [x] Default-deny networking, Vault-managed secrets, and keyless-signed, digest-pinned images.
-- [x] OpenTelemetry tracing and Prometheus/Grafana dashboards with p50/p95/p99 SLOs.
-- [x] App walkthrough screenshots.
-- [x] Published latency benchmarks (p50/p95/p99) from load tests.
-- [ ] Demo screen recording.
-
 ## License
 
 MIT. See [LICENSE](LICENSE) for details.
